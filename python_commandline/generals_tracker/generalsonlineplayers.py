@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Configuration
-PLAYERS_URL = "https://www.playgenerals.online/players"
+PLAYERS_URL = "https://www.generals.online/online/players"
 TIMEOUT = 10  # seconds
 CONFIG_PATH = Path(__file__).with_name("generals_dev_spec.json")
 
@@ -54,58 +54,46 @@ def parse_duration_to_minutes(duration_str):
     return round(total_minutes, 2)
 
 def fetch_and_parse_players():
-    """Fetch players page HTML and parse lobby/game statuses and durations dynamically."""
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-    
-    response = requests.get(PLAYERS_URL, headers=headers, timeout=TIMEOUT)
+    """Fetch and parse active players from the public players page."""
+    response = requests.get(PLAYERS_URL, timeout=TIMEOUT)
     response.raise_for_status()
-    
-    soup = BeautifulSoup(response.text, 'html.parser')
+
+    soup = BeautifulSoup(response.text, "html.parser")
+    player_list = soup.select_one("ul.player-list")
+    if player_list is None:
+        raise ValueError("The players page did not contain the expected player list.")
+
     player_data = []
+    for row in player_list.select("li.player-row"):
+        name_element = row.select_one("strong")
+        status_element = row.select_one(".player-where")
+        duration_element = row.select_one(".player-time")
+        if not all((name_element, status_element, duration_element)):
+            raise ValueError("A player row is missing its name, status, or duration.")
 
-    # Select table rows
-    rows = soup.select("table.players-table tr, .player-row, tr.player")
-    if not rows:
-        rows = soup.find_all("tr")[1:]
+        name = name_element.get_text(" ", strip=True)
+        raw_status = status_element.get_text(" ", strip=True)
+        raw_duration = duration_element.get("title") or duration_element.get_text(
+            " ", strip=True
+        )
+        if not all((name, raw_status, raw_duration)):
+            raise ValueError("A player row contains an empty name, status, or duration.")
 
-    for row in rows:
-        cols = row.find_all(["td", "th"])
-        if len(cols) < 2:
-            continue
-
-        name = cols[0].get_text(strip=True)
-        name = name.removeprefix("Player name")
-        
-        raw_status = ""
-        raw_duration = ""
-
-        # Scan through all columns in the row dynamically to extract status and duration
-        for col in cols[1:]:
-            cell_text = col.get_text(strip=True)
-
-            # Check if cell matches duration patterns (contains digit + H/M/S or HH:MM)
-            if re.search(r'\d+\s*[HMS]', cell_text, re.IGNORECASE) or re.search(r'^\d+:\d+', cell_text):
-                raw_duration = cell_text
-            # Identify status cell (ignoring client strings)
-            elif any(kw in cell_text.lower() for kw in ["game", "lobby", "playing", "staging", "idle"]):
-                if "client" not in cell_text.lower():
-                    raw_status = cell_text
-
-        # Standardize status
-        if "game" in raw_status.lower() or "playing" in raw_status.lower():
+        normalized_status = raw_status.lower()
+        if "game" in normalized_status or "playing" in normalized_status:
             status = "game"
-        elif "lobby" in raw_status.lower() or "staging" in raw_status.lower() or "idle" in raw_status.lower():
+        elif any(
+            keyword in normalized_status
+            for keyword in ("lobby", "staging", "idle", "waiting")
+        ):
             status = "lobby"
         else:
-            #status = raw_status if raw_status else "unknown"
             status = raw_status
 
         duration_mins = parse_duration_to_minutes(raw_duration)
 
         player_data.append({
-            "name": name,
+            "name": name.strip(),
             "status": status,
             "duration": duration_mins
         })
@@ -282,7 +270,7 @@ def main():
     except requests.RequestException as e:
         print(f"Error fetching data: {e}")
     except Exception as e:
-        print(f"Parsing error: {e}")
+        print(f"Error: {e}")
 
 if __name__ == "__main__":
     main()

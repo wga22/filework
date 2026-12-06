@@ -26,7 +26,8 @@ python application
     POSTGRES
         in addition to displaying matches, also insert matches into the database.
         create a function that does the database work, immediately after the line "players = fetch_and_parse_players()" in main()
-        search the PLAYERS_URL (https://www.playgenerals.online/players) for matches against any of the handles in the user table.  
+        fetch active players from https://www.generals.online/online/players
+        parse the player list's name, status, and duration from the HTML and match names against the handles in the user table.
         For each match, determine if this is an extension of the previous session or a new session.  
         Extended session:
             definition: The session is an extension if the previous time searching, the user was online. 
