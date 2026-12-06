@@ -7,6 +7,18 @@ function escapeHtml(?string $value): string
     return htmlspecialchars($value ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function renderPlayerName(string $name, ?string $genonlineId): string
+{
+    if ($genonlineId === null) {
+        return escapeHtml($name);
+    }
+
+    $playerUrl = 'https://strata.gamereplays.org/zh/player/' . rawurlencode($genonlineId);
+    return '<a href="' . escapeHtml($playerUrl) . '" target="_blank" rel="noopener noreferrer">'
+        . escapeHtml($name)
+        . '</a>';
+}
+
 function formatMinutes(float $minutes): string
 {
     return number_format($minutes / 60, 2) . ' h';
@@ -62,6 +74,7 @@ try {
     $userQuery = $connection->query(
         "SELECT
             u.user_name,
+            MAX(u.genonline_id) AS genonline_id,
             MAX(u.last_seen) AS last_seen,
             COALESCE(BOOL_OR(s.row_id IS NOT NULL AND s.end_time IS NULL), FALSE) AS currently_online,
             COALESCE(
@@ -77,6 +90,9 @@ try {
 
     foreach ($userQuery as $row) {
         $users[$row['user_name']] = [
+            'genonline_id' => $row['genonline_id'] === null
+                ? null
+                : (string) $row['genonline_id'],
             'last_seen' => $row['last_seen'],
             'currently_online' => filter_var($row['currently_online'], FILTER_VALIDATE_BOOLEAN),
             'current_session_minutes' => (float) $row['current_session_minutes'],
@@ -354,7 +370,7 @@ foreach ($users as $user) {
                             $dailyAverage = $user['average_total'] / 60;
                             ?>
                             <tr>
-                                <td><?= escapeHtml($name) ?></td>
+                                <td><?= renderPlayerName($name, $user['genonline_id']) ?></td>
                                 <td class="<?= $user['currently_online'] ? 'online-label' : 'muted' ?>">
                                     <?= $user['currently_online'] ? 'Online' : 'Offline' ?>
                                 </td>
@@ -393,7 +409,7 @@ foreach ($users as $user) {
                     <tbody>
                     <?php foreach ($users as $name => $user): ?>
                         <tr>
-                            <td><?= escapeHtml($name) ?></td>
+                            <td><?= renderPlayerName($name, $user['genonline_id']) ?></td>
                             <?php foreach ($dailyPeriods as $period): ?>
                                 <td><?= escapeHtml(formatMinutes($user['daily'][$period] ?? 0.0)) ?></td>
                             <?php endforeach; ?>
@@ -422,7 +438,7 @@ foreach ($users as $user) {
                     <tbody>
                     <?php foreach ($users as $name => $user): ?>
                         <tr>
-                            <td><?= escapeHtml($name) ?></td>
+                            <td><?= renderPlayerName($name, $user['genonline_id']) ?></td>
                             <?php foreach ($monthlyPeriods as $period): ?>
                                 <td><?= escapeHtml(formatMinutes($user['monthly'][$period] ?? 0.0)) ?></td>
                             <?php endforeach; ?>
