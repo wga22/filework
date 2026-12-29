@@ -1,104 +1,15 @@
 import json
-import re
 import requests
 import psycopg
 from bs4 import BeautifulSoup
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urljoin
 
 # Configuration
 PLAYERS_URL = "https://www.generals.online/online/players"
 TIMEOUT = 10  # seconds
 CONFIG_PATH = Path(__file__).with_name("generals_dev_spec.json")
-
-def parse_duration_to_minutes(duration_str):
-    """
-    Parses duration strings like '2H', '3M', '33S', or '1H 15M 30S'
-    and converts them into total minutes (including decimal representation for seconds).
-    """
-    if not duration_str:
-        return 0.0
-
-    duration_str = str(duration_str).upper().strip()
-
-    # Match numbers before D, H, M, and S
-    days = re.search(r'(\d+)\s*D', duration_str)
-    hours = re.search(r'(\d+)\s*H', duration_str)
-    minutes = re.search(r'(\d+)\s*M', duration_str)
-    seconds = re.search(r'(\d+)\s*S', duration_str)
-
-    total_minutes = 0.0
-
-    if days:
-        total_minutes += float(days.group(1)) * 24 * 60
-    if hours:
-        total_minutes += float(hours.group(1)) * 60
-    if minutes:
-        total_minutes += float(minutes.group(1))
-    if seconds:
-        total_minutes += float(seconds.group(1)) / 60.0
-
-    # Fallback if no letter units were present (e.g., colon format HH:MM:SS)
-    if not (days or hours or minutes or seconds):
-        parts = duration_str.split(':')
-        try:
-            if len(parts) == 3:  # HH:MM:SS
-                total_minutes = float(parts[0]) * 60 + float(parts[1]) + float(parts[2]) / 60.0
-            elif len(parts) == 2:  # MM:SS
-                total_minutes = float(parts[0]) + float(parts[1]) / 60.0
-            else:
-                total_minutes = float(duration_str)
-        except ValueError:
-            total_minutes = 0.0
-
-    return round(total_minutes, 2)
-
-def fetch_and_parse_players():
-    """Fetch and parse active players from the public players page."""
-    response = requests.get(PLAYERS_URL, timeout=TIMEOUT)
-    response.raise_for_status()
-
-    soup = BeautifulSoup(response.text, "html.parser")
-    player_list = soup.select_one("ul.player-list")
-    if player_list is None:
-        raise ValueError("The players page did not contain the expected player list.")
-
-    player_data = []
-    for row in player_list.select("li.player-row"):
-        name_element = row.select_one("strong")
-        status_element = row.select_one(".player-where")
-        duration_element = row.select_one(".player-time")
-        if not all((name_element, status_element, duration_element)):
-            raise ValueError("A player row is missing its name, status, or duration.")
-
-        name = name_element.get_text(" ", strip=True)
-        raw_status = status_element.get_text(" ", strip=True)
-        raw_duration = duration_element.get("title") or duration_element.get_text(
-            " ", strip=True
-        )
-        if not all((name, raw_status, raw_duration)):
-            raise ValueError("A player row contains an empty name, status, or duration.")
-
-        normalized_status = raw_status.lower()
-        if "game" in normalized_status or "playing" in normalized_status:
-            status = "game"
-        elif any(
-            keyword in normalized_status
-            for keyword in ("lobby", "staging", "idle", "waiting")
-        ):
-            status = "lobby"
-        else:
-            status = raw_status
-
-        duration_mins = parse_duration_to_minutes(raw_duration)
-
-        player_data.append({
-            "name": name.strip(),
-            "status": status,
-            "duration": duration_mins
-        })
-
-    return player_data
 
 def load_config():
     """Load application settings and accept either Players key casing."""
@@ -111,6 +22,89 @@ def load_config():
     if players_key is None or not isinstance(config[players_key], dict):
         raise ValueError("Config must contain a Players object.")
     return config, config[players_key]
+
+def configured_user_handles(configured_users):
+    """Yield each nonempty configured (user name, handle) pair."""
+    for user_name, handles in configured_users.items():
+        if isinstance(handles, str):
+            handles = [handles]
+        if not isinstance(handles, list):
+            raise ValueError(f"Handles for {user_name!r} must be a list.")
+
+        for handle in handles:
+            handle = str(handle).strip()
+            if handle:
+                yield str(user_name), handle
+
+def fetch_and_parse_players(handles):
+    """Search the public players list for each supplied handle."""
+    players_by_name = {}
+
+    for handle in handles:
+        next_page_url = PLAYERS_URL
+        params = {"q": handle}
+        visited_urls = set()
+
+        while next_page_url is not None:
+            if next_page_url in visited_urls:
+                raise ValueError("The players page returned a pagination loop.")
+            visited_urls.add(next_page_url)
+
+            response = requests.get(
+                next_page_url, params=params, timeout=TIMEOUT
+            )
+            response.raise_for_status()
+            params = None
+            soup = BeautifulSoup(response.text, "html.parser")
+            player_list = soup.select_one("ul.player-list")
+            if player_list is None:
+                if soup.select_one(".play-empty") is None:
+                    raise ValueError(
+                        "The players page did not contain the expected player list."
+                    )
+                rows = []
+            else:
+                rows = player_list.select("li.player-row")
+
+            for row in rows:
+                name_element = row.select_one("strong")
+                status_element = row.select_one(".player-where")
+                if not all((name_element, status_element)):
+                    raise ValueError("A player row is missing its name or status.")
+
+                discriminator = name_element.select_one("small")
+                if discriminator is not None:
+                    discriminator.decompose()
+                name = name_element.get_text(" ", strip=True)
+                raw_status = status_element.get_text(" ", strip=True)
+                if not all((name, raw_status)):
+                    raise ValueError("A player row contains an empty name or status.")
+
+                normalized_status = raw_status.lower()
+                if "game" in normalized_status or "playing" in normalized_status:
+                    status = "game"
+                elif any(
+                    keyword in normalized_status
+                    for keyword in ("lobby", "staging", "idle", "waiting")
+                ):
+                    status = "lobby"
+                else:
+                    status = raw_status
+
+                players_by_name.setdefault(name.casefold(), {
+                    "name": name,
+                    "status": status,
+                    "duration": 0.0,
+                })
+
+            next_page = soup.select_one(".list-pager a[rel='next']")
+            next_page_url = (
+                urljoin(response.url, next_page["href"])
+                if next_page is not None
+                else None
+            )
+
+    return list(players_by_name.values())
 
 def get_postgres_connection(config):
     """Create a PostgreSQL connection from the JSON postgres settings."""
@@ -133,29 +127,44 @@ def ensure_database_schema(cursor):
 
 def sync_users(cursor, configured_users):
     """Upsert every configured owner/handle pair into users."""
-    for user_name, handles in configured_users.items():
-        if isinstance(handles, str):
-            handles = [handles]
-        if not isinstance(handles, list):
-            raise ValueError(f"Handles for {user_name!r} must be a list.")
+    for user_name, handle in configured_user_handles(configured_users):
+        cursor.execute(
+            """
+            INSERT INTO tesla.users (user_name, handle)
+            VALUES (%s, %s)
+            ON CONFLICT (user_name, handle)
+            DO NOTHING
+            """,
+            (user_name, handle),
+        )
 
-        for handle in handles:
-            handle = str(handle).strip()
-            if not handle:
-                continue
+def get_tracked_handles(config, configured_users):
+    """Return unique handles from the config and users table."""
+    handles = {
+        handle.casefold(): handle
+        for _, handle in configured_user_handles(configured_users)
+    }
+
+    with get_postgres_connection(config) as connection:
+        with connection.cursor() as cursor:
+            ensure_database_schema(cursor)
+            sync_users(cursor, configured_users)
             cursor.execute(
                 """
-                INSERT INTO tesla.users (user_name, handle)
-                VALUES (%s, %s)
-                ON CONFLICT (user_name, handle)
-                DO NOTHING
-                """,
-                (str(user_name), handle),
+                SELECT DISTINCT handle
+                FROM tesla.users
+                WHERE BTRIM(handle) <> ''
+                """
             )
+            for (handle,) in cursor.fetchall():
+                handle = str(handle).strip()
+                if handle:
+                    handles.setdefault(handle.casefold(), handle)
 
-def record_player_sessions(players):
-    """Synchronize configured users and persist their online sessions."""
-    config, configured_users = load_config()
+    return list(handles.values())
+
+def record_player_sessions(players, config):
+    """Persist online sessions for tracked users."""
     players_by_handle = {
         player["name"].strip().casefold(): player
         for player in players
@@ -164,9 +173,6 @@ def record_player_sessions(players):
 
     with get_postgres_connection(config) as connection:
         with connection.cursor() as cursor:
-            ensure_database_schema(cursor)
-            sync_users(cursor, configured_users)
-
             cursor.execute(
                 """
                 SELECT row_id, handle, last_seen
@@ -208,8 +214,8 @@ def record_player_sessions(players):
                     continue
 
                 observed_duration = float(player.get("duration", 0.0))
-                matched_players.setdefault(handle.strip().casefold(), player)
                 if active_session is None:
+                    updated_duration = observed_duration
                     cursor.execute(
                         """
                         INSERT INTO tesla.sessions (user_row_id, start_time, duration_mins)
@@ -240,6 +246,8 @@ def record_player_sessions(players):
                         (updated_duration, session_id),
                     )
 
+                player["duration"] = updated_duration
+                matched_players.setdefault(handle.strip().casefold(), player)
                 cursor.execute(
                     "UPDATE tesla.users SET last_seen = %s WHERE row_id = %s",
                     (checked_at, user_row_id),
@@ -248,7 +256,7 @@ def record_player_sessions(players):
 
 def display_players(players):
     """Print the list of active players in standard format."""
-    print(f"\n{'Player Name':<25} | {'Status':<8} | {'Duration (mins)':<15}")
+    print(f"\n{'Player Name':<25} | {'Status':<8} | {'Tracked (mins)':<15}")
     print("-" * 55)
     
     if not players:
@@ -264,8 +272,10 @@ def main():
     """Single execution run to fetch and display player statuses."""
     print(f"\n=== Generals Online Player Status [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ===")
     try:
-        players = fetch_and_parse_players()
-        matched_players = record_player_sessions(players)
+        config, configured_users = load_config()
+        handles = get_tracked_handles(config, configured_users)
+        players = fetch_and_parse_players(handles)
+        matched_players = record_player_sessions(players, config)
         display_players(matched_players)
     except requests.RequestException as e:
         print(f"Error fetching data: {e}")
