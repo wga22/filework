@@ -1,3 +1,24 @@
+"""
+Author: Will Allen
+Created: 2026-10-12
+Revision date: 2026-12-30
+
+Description:
+    Clean noise labels from MP3 title tags and organize files into artist
+    folders with consistent filenames. Reports and conflict files are written
+    to LOG_DIR.
+
+Usage:
+    1. Set MUSIC_DIR and LOG_DIR below.
+    2. Run `python plex\\music_cleantitles.py` (requires mutagen).
+    3. Review the dry-run output and generated CSV logs.
+    4. Set DRY_RUN to False to apply tag, file, and folder changes.
+
+Safety:
+    DRY_RUN defaults to True. Setting it to False modifies the music library
+    and may move conflicting files into LOG_DIR.
+"""
+
 import csv
 import os
 import re
